@@ -1,2 +1,5 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Store text files with LF and check them out with LF on every system (the page and its libraries don't need CRLF)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.tif binary

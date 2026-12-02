@@ -36,6 +36,11 @@
   .card.decided { opacity:.55; }
   .pic { position:relative; background:#222; aspect-ratio:4/3; }
   .pic img { width:100%; height:100%; object-fit:contain; display:block; }
+  .gid { flex-basis:100%; font-size:13px; color:var(--muted); display:flex; gap:6px; align-items:center; }
+  .gid input { flex:1; border:1px solid var(--line); border-radius:5px; padding:3px 6px; }
+  .linkish { background:none; border:none; padding:0; color:#1a5aa6; text-decoration:underline; cursor:pointer; font:inherit; }
+  .turn { position:absolute; left:8px; bottom:8px; display:flex; gap:4px; }
+  .turn button { width:30px; height:30px; padding:0; border-radius:50%; background:rgba(255,255,255,.85); border:1px solid var(--line); font-size:17px; line-height:1; cursor:pointer; }
   .arrow { position:absolute; right:10px; top:10px; width:38px; height:38px; background:rgba(255,255,255,.85); border-radius:50%; }
   .body { padding:10px 12px 12px; display:flex; flex-direction:column; gap:8px; }
   .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
@@ -54,6 +59,9 @@
   .grid3 { display:grid; grid-template-columns:1fr 1fr 80px; gap:6px; }
   .note { font-size:12px; color:var(--muted); white-space:pre-wrap; }
   .note.bad { color:var(--bad); } .note.ok { color:var(--accent); }
+  .subj { font-size:12px; margin-top:2px; } .subj .ok { color:var(--accent); } .subj .bad { color:var(--bad); }
+  .subj button { font-size:11px; padding:1px 6px; margin:2px 2px 0 0; }
+  .ctx { font-size:13px; } #ctxBody label { display:block; color:var(--ink); font-size:13px; } #ctxBody h4 { margin:8px 0 2px; font-size:13px; break-after:avoid; }
   dialog { border:1px solid var(--line); border-radius:10px; max-width:640px; width:92vw; }
   dialog h2 { margin:0 0 6px; font-size:16px; } dialog h3 { margin:14px 0 4px; font-size:14px; }
   dialog input { width:100%; border:1px solid var(--line); border-radius:5px; padding:4px 6px; margin-bottom:6px; }
@@ -118,6 +126,15 @@
   </div>
 </dialog>
 
+<dialog id="ctxDlg" style="max-width:760px">
+  <h2>Geographical contexts</h2>
+  <p class="note">Geograph's contexts describe the setting of the picture. Choose one or more.</p>
+  <div id="ctxBody" style="columns:2;max-height:60vh;overflow:auto"></div>
+  <menu style="padding:0;margin:12px 0 0;display:flex;gap:8px;justify-content:flex-end">
+    <button type="button" id="ctxCancel">Cancel</button><button type="button" id="ctxOk" class="primary">Use these</button>
+  </menu>
+</dialog>
+
 <dialog id="settings">
   <form method="dialog">
     <h2>Settings</h2>
@@ -141,12 +158,14 @@
     <h3>Geograph</h3>
     <label>API key (optional — searches work without one)</label>
     <input id="s_gkey" autocomplete="off">
-    <label>Upload user ID and validation token (from the JUppy login, see below)</label>
-    <div class="grid2"><input id="s_guid" placeholder="user_id"><input id="s_gval" placeholder="validation" autocomplete="off"></div>
-    <p class="note">To get them, open in a new tab (your password goes to Geograph only, over HTTPS; this page never sees it):<br>
-    <code>https://www.geograph.org.uk/juploader.php?action=login&amp;username=YOUR_NAME&amp;password=YOUR_PASSWORD</code><br>
-    and copy <code>&lt;user_id&gt;</code> and <code>&lt;validation&gt;</code> from the reply. Geograph only allows this upload route
-    after 5 submissions through its website; until these are filled in, each card offers “Submit through website” instead.</p>
+    <label>Largest size to release under the Creative Commons licence</label>
+    <select id="s_largest" style="margin-bottom:6px">
+      <option value="640">640 px</option><option value="800">800 px</option>
+      <option value="1024">1024 px (Geograph's default)</option><option value="1600">1600 px</option>
+      <option value="65536">Full size</option>
+    </select>
+    <p class="note">“Submit to Geograph” sends the photo and its details to Geograph in a new tab, using your Geograph login in this
+    browser, so log in on geograph.org.uk first. Geograph shows its own success page with the photo's ID, or the reason it refused.</p>
 
     <h3>Rules</h3>
     <div class="grid2">
@@ -172,7 +191,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function log(msg) { const el = $('#log'); el.textContent = (new Date().toLocaleTimeString() + '  ' + msg + '\n' + el.textContent).slice(0, 6000); }
 function setStatus(s) { $('#status').textContent = s; }
 
-const DEFAULTS = { vurl: '', vmodel: '', vkey: '', gkey: '', guid: '', gval: '', radius: 75, maxerr: 15 };
+const DEFAULTS = { vurl: '', vmodel: '', vkey: '', gkey: '', largest: '1024', radius: 75, maxerr: 15 };
 let settings = Object.assign({}, DEFAULTS, store.get('gcs.settings', {}));
 
 /* ---------- coordinates: OSTN15 for Great Britain, Irish Grid for Ireland ---------- */
@@ -267,11 +286,50 @@ let state = { photos: {} };   // decisions and text, persisted per folder
 // Geograph's answers, one per 100 m square, shared by every folder and kept for 30 days.
 const DENSITY_TTL = 30 * 864e5;
 const densityCache = Object.fromEntries(Object.entries(store.get('gcs.density', {})).filter(([, v]) => Date.now() - v.at < DENSITY_TTL));
-const densityOf = p => p.loc ? densityCache[cellKey(p)] : undefined;
+/* Your own submissions, kept in this browser for every folder: { key, folder, cs, at, via, before, title, date, id }.
+   Geograph's search lists a new picture (awaiting moderation included) once it has been processed, but a saved answer
+   from before you sent would still say the square is empty. So a saved answer fetched before your latest submission in
+   that square is set aside, and the square is rechecked daily until Geograph's count rises above what it was. */
+const sentLog = store.get('gcs.sent', []);
+const DAY = 864e5;
+function squareOf(p) { const si = (state.photos[p.key] || {}).subjectInfo; return si && si.cs ? si.cs : p.loc && p.loc.cs; }
+function sentIn(cs) { return sentLog.filter(e => e.cs === cs); }
+function sentEntry(p) { return sentLog.filter(e => e.key === p.key && e.folder === folderName).pop(); }
+function logSent(p, via, at) {
+  const cs = squareOf(p); if (!cs) return;
+  const prev = densityCache[`${cs}@${settings.radius}`];
+  const st = state.photos[p.key] || {};
+  sentLog.push({ key: p.key, folder: folderName, cs, at: at || Date.now(), via, before: prev ? prev.inCell : 0,
+                 title: st.title || '', date: isoDate(st.date) || isoDate(p.taken) || '' });
+  store.set('gcs.sent', sentLog);
+}
+// Geograph's ID from whatever is pasted: "ID: 8457960", the photo link, or the number alone.
+function parseGeographId(t) { const m = /photo\/(\d+)|\bID:?\s*(\d+)|^\s*(\d{4,})\s*$/i.exec(String(t || '')); return m ? +(m[1] || m[2] || m[3]) : null; }
+// Once a sent picture appears in Geograph's search, find your sends that have no ID yet there by title.
+function matchSent(cs, d) {
+  const norm = t => String(t || '').toLowerCase().replace(/^[a-z]{1,2}\d+\s*:\s*/, '').replace(/\W+/g, ' ').trim();
+  let hit = false;
+  for (const e of sentIn(cs)) {
+    if (!e.title && e.folder === folderName && state.photos[e.key]) { e.title = state.photos[e.key].title || ''; e.date = e.date || isoDate(state.photos[e.key].date) || ''; }
+    if (e.id || !e.title) continue;
+    const x = (d.near || []).find(x => x.cs === cs && norm(x.title) === norm(e.title) && (!e.date || !x.taken || String(x.taken).startsWith(e.date)));
+    if (x) { e.id = +x.id || parseGeographId(x.link); e.seenAt = Date.now(); hit = true;
+             if (e.folder === folderName && state.photos[e.key]) { Object.assign(state.photos[e.key], { geographId: e.id, decision: 'sent' }); saveState(); } }
+  }
+  if (hit) store.set('gcs.sent', sentLog);
+}
+function live(key) {
+  const v = densityCache[key]; if (!v || !v.at) return v;
+  const cs = key.split('@')[0], mine = sentIn(cs); if (!mine.length) return v;
+  if (mine.some(e => v.at < e.at)) return undefined;   // asked before you sent a photo here
+  if (mine.some(e => v.inCell <= e.before) && Date.now() - v.at > DAY) return undefined;   // still waiting for it to appear
+  return v;
+}
+const densityOf = p => p.loc ? live(cellKey(p)) : undefined;
 const busy = new Map();   // photo key -> 'describe' | 'submit' while a request is in flight
 const subjKey = cs => `${cs}@${settings.radius}`;
 // The square that matters on Geograph is the subject's; use it once known, else the camera's.
-function effDensity(p) { const si = (state.photos[p.key] || {}).subjectInfo; return si && si.cs ? densityCache[subjKey(si.cs)] : densityOf(p); }
+function effDensity(p) { const si = (state.photos[p.key] || {}).subjectInfo; return si && si.cs ? live(subjKey(si.cs)) : densityOf(p); }
 function saveDensity() { if (!store.set('gcs.density', densityCache)) log('Browser storage is full — Geograph answers will be asked for again next time.'); }
 const stateKey = () => 'gcs.state.' + folderName;
 function saveState() {
@@ -293,20 +351,23 @@ async function filesFromHandle(dir) {
   try {
     const mh = await dir.getFileHandle('.immich-mirror.json');
     const m = JSON.parse(await (await mh.getFile()).text());
-    const allowed = new Set(Object.values(m.assets || {}).map(a => a.file));
-    const res = out.filter(f => allowed.has(f.key)); res.label = albumLabel(m); return res;
+    const allowed = new Set(Object.values(m.assets || {}).map(a => a.file)), tp = transplanted(m);
+    const res = out.filter(f => allowed.has(f.key)); res.forEach(f => f.transplanted = tp.has(f.key)); res.label = albumLabel(m); return res;
   } catch { return out; }
 }
 // Mirror folders are all called photos-trip, so name a mirrored folder after its Immich album.
+// The mirror makes some JPEGs from Immich's preview (already upright) and copies the original's Exif onto it, rotation
+// flag included, so a viewer turns those pictures a second time. Such files are listed with this "converted" note.
+function transplanted(m) { return new Set(Object.values(m.assets || {}).filter(a => /exif transplant/i.test(a.converted || '')).map(a => a.file)); }
 function albumLabel(m) { const t = String(m && m.source || '').replace(/\/+$/, '').split('/').pop(); return t || null; }
 async function filesFromInput(list) {
   const all = [...list];
   const man = all.find(f => f.name === '.immich-mirror.json' && f.webkitRelativePath.split('/').length === 2);
   let allowed = null;
-  let label = null;
-  if (man) { try { const m = JSON.parse(await man.text()); allowed = new Set(Object.values(m.assets || {}).map(a => a.file)); label = albumLabel(m); } catch {} }
+  let label = null, tp = new Set();
+  if (man) { try { const m = JSON.parse(await man.text()); allowed = new Set(Object.values(m.assets || {}).map(a => a.file)); label = albumLabel(m); tp = transplanted(m); } catch {} }
   const res = all.filter(f => /\.jpe?g$/i.test(f.name) && !f.webkitRelativePath.split('/').some(p => p.startsWith('.')))
-    .map(f => ({ key: f.webkitRelativePath.split('/').slice(1).join('/'), name: f.name, getFile: async () => f }))
+    .map(f => { const key = f.webkitRelativePath.split('/').slice(1).join('/'); return { key, name: f.name, getFile: async () => f, transplanted: tp.has(key) }; })
     .filter(f => !allowed || allowed.has(f.key));
   res.label = label; return res;
 }
@@ -317,7 +378,7 @@ function dms(v, ref) {
 }
 async function readPhoto(f) {
   const file = await f.getFile();
-  const p = { key: f.key, name: f.name, file, flags: [] };
+  const p = { key: f.key, name: f.name, file, file0: file, flags: [] };
   let x = null;
   try { x = await exifr.parse(file, { tiff: true, exif: true, gps: true, ifd0: true, reviveValues: false, translateValues: false, mergeOutput: true }); }
   catch (err) { p.flags.push('unreadable EXIF'); }
@@ -325,6 +386,9 @@ async function readPhoto(f) {
   p.model = [x.Make, x.Model].filter(Boolean).join(' ');
   p.device = String(x.Model || '').trim() || 'no camera details';   // model only: one phone writes "samsung", another "SAMSUNG"
   p.taken = typeof x.DateTimeOriginal === 'string' ? x.DateTimeOriginal : '';
+  p.orient0 = +x.Orientation || 1;
+  p.autoUpright = !!f.transplanted && p.orient0 !== 1;
+  try { await applyTurn(p); } catch (err) { p.file = p.file0; }
   const lat = x.latitude ?? dms(x.GPSLatitude, x.GPSLatitudeRef), lon = x.longitude ?? dms(x.GPSLongitude, x.GPSLongitudeRef);
   if (lat != null && lon != null && !(lat === 0 && lon === 0)) { p.lat = lat; p.lon = lon; }
   if (x.GPSImgDirection != null) { p.heading = +x.GPSImgDirection; p.headingRef = x.GPSImgDirectionRef || ''; }
@@ -339,12 +403,30 @@ async function readPhoto(f) {
 }
 // Phones without an accuracy field (many Android cameras): flag a fix that jumps implausibly far from both neighbours in time.
 function flagJumps(list) {
+  // Phones without an accuracy field sometimes record a stale position for one or more shots in a row (e.g. inside a
+  // thick-walled building). Treat a run of identical positions as one: if the photos just before and just after the run
+  // agree with each other, but the run is far from both and would need an impossible speed, the run is a stale fix,
+  // and it takes the position of whichever neighbour is closer in time. If the neighbours disagree, it is only flagged.
   const t = p => { const m = /^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/.exec(p.taken); return m ? Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5], m[6]) / 1000 : null; };
   const seq = list.filter(p => p.loc && t(p) != null).sort((a, b) => t(a) - t(b));
-  seq.forEach((p, i) => {
-    const sp = [seq[i - 1], seq[i + 1]].filter(Boolean).map(q => { const d = Math.hypot(p.loc.e - q.loc.e, p.loc.n - q.loc.n); return [d, d / Math.max(Math.abs(t(p) - t(q)), 1)]; });
-    if (sp.length && sp.every(([d, v]) => d > 200 && v > 70)) p.flags.push('position jumps — stale fix?');
-  });
+  const same = (a, b) => Math.abs(a.loc.e - b.loc.e) < 0.5 && Math.abs(a.loc.n - b.loc.n) < 0.5;
+  const dist = (a, b) => Math.hypot(a.loc.e - b.loc.e, a.loc.n - b.loc.n);
+  for (let i = 0; i < seq.length;) {
+    let j = i; while (j + 1 < seq.length && same(seq[j + 1], seq[i])) j++;
+    const run = seq.slice(i, j + 1), prev = seq[i - 1], next = seq[j + 1], first = run[0], last = run[run.length - 1];
+    const far = (q, r) => q && dist(r, q) > 200 && dist(r, q) / Math.max(Math.abs(t(r) - t(q)), 1) > 70;
+    const fp = far(prev, first), fn = far(next, last);
+    if (prev && next && fp && fn) {   // runs at either end of the day cannot be judged, so they are left alone
+      if (dist(prev, next) <= 200) {
+        for (const p of run) {
+          const src = Math.abs(t(p) - t(prev)) <= Math.abs(t(next) - t(p)) ? prev : next;
+          p.gpsJump = { km: (dist(p, src) / 1000).toFixed(1), from: src.key, secs: Math.round(Math.abs(t(p) - t(src))) };
+          p.lat = src.lat; p.lon = src.lon; p.loc = locate(src.lat, src.lon);
+        }
+      } else run.forEach(p => p.flags.push('position jumps — stale fix?'));
+    }
+    i = j + 1;
+  }
 }
 
 let currentDir = null;
@@ -371,6 +453,13 @@ async function loadFolder(getList, name, handle) {
     if (i % 20 === 0) setStatus(`Reading photographs ${i + 1}/${list.length}…`);
   }
   flagJumps(photos);
+  for (const p of photos) {   // sends recorded before this log existed
+    const s = state.photos[p.key], e = sentEntry(p);
+    if (s && e && e.id && !s.geographId) { s.geographId = e.id; s.decision = 'sent'; saveState(); }
+    if (!s || !p.loc || e) continue;
+    const at = Date.parse(s.sentAt || s.apiSentAt || ''); if (s.decision === 'sent' || s.apiSentAt) logSent(p, s.sentVia || 'api-submit', at || Date.now());
+  }
+  for (const cs of new Set(sentLog.map(e => e.cs))) { const d = live(subjKey(cs)); if (d) matchSent(cs, d); }   // IDs already in saved answers
   fillDevices();
   const located = photos.filter(p => p.loc && !p.flags.length);
   log(`${folderName}: ${photos.length} photographs, ${located.length} with usable positions in ${new Set(located.map(p => p.loc.cs)).size} hundred-metre squares.`);
@@ -418,13 +507,16 @@ let densityRunning = false, densityPaused = '';
 async function densityRun() {
   if (densityRunning) return; densityRunning = true; densityPaused = ''; $('#retry').hidden = true;
   try {
-    const todo = [...new Map(photos.filter(p => p.loc && !p.flags.length && !densityOf(p)).map(p => [cellKey(p), p])).values()];
+    const want = new Map(photos.filter(p => p.loc && !p.flags.length && !densityOf(p)).map(p => [cellKey(p), p]));
+    for (const p of photos) { const si = (state.photos[p.key] || {}).subjectInfo;
+      if (p.loc && si && si.cs && !live(subjKey(si.cs)) && !want.has(subjKey(si.cs))) want.set(subjKey(si.cs), { subj: si.cs, p }); }
+    const todo = [...want.entries()].map(([k, v]) => ({ k, v }));
     let fails = 0;
     for (let i = 0; i < todo.length; i++) {
-      const p = todo[i];
+      const { k, v } = todo[i], p = v.subj ? { loc: Object.assign(parseRef(v.subj), { cs: v.subj }) } : v;
       setStatus(`Asking Geograph about square ${i + 1}/${todo.length} (${p.loc.cs})…`);
       try {
-        densityCache[cellKey(p)] = await fetchDensity(p); saveDensity(); fails = 0;
+        densityCache[k] = await fetchDensity(p); saveDensity(); fails = 0; matchSent(k.split('@')[0], densityCache[k]);
       } catch (err) {
         fails++;
         log(`Geograph search for ${p.loc.cs} failed: ${err.message}`);
@@ -452,6 +544,59 @@ function summarise() {
             `${located.length - known.length} squares still to check`);
 }
 
+/* ---------- Geograph's tag lists and writing guidance (live; lists cached a week, guidance a day) ---------- */
+const LISTS = { contexts: [], subjects: [], subjectMap: new Map(), skill: '' };
+async function cachedText(key, url, ttl) {
+  const c = store.get('gcs.list.' + key, null);
+  if (c && Date.now() - c.at < ttl) return c.text;
+  try {
+    const r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status);
+    const text = await r.text(); store.set('gcs.list.' + key, { at: Date.now(), text }); return text;
+  } catch (err) { if (c) return c.text; throw err; }
+}
+let listsReady = null;
+function loadLists() {
+  if (!listsReady) listsReady = (async () => {
+    try { LISTS.contexts = JSON.parse(await cachedText('contexts', 'https://www.geograph.org.uk/tags/primary.json.php', 7 * 864e5))
+            .map(x => ({ tag: x.tag, group: x.grouping || '' })); }
+    catch (err) { log("Could not load Geograph's list of contexts: " + err.message); }
+    try { LISTS.subjects = JSON.parse(await cachedText('subjects', 'https://www.geograph.org.uk/tags/subject.json.php', 7 * 864e5))
+            .map(x => ({ tag: x.tag, count: +x.count || 0 })); }
+    catch (err) { LISTS.subjects = (window.GEOGRAPH_SUBJECTS || []).map(t => ({ tag: t.replace(/^subject:/, ''), count: 0 }));
+                  log("Using the bundled subject list (Geograph's live one did not load: " + err.message + ')'); }
+    LISTS.subjectMap = new Map(LISTS.subjects.map(x => [x.tag.toLowerCase(), x]));
+    try { LISTS.skill = (await cachedText('skill', 'https://www.geograph.org.uk/skill.php?mode=description', 864e5)).trim(); }
+    catch (err) { log("Could not load Geograph's writing guidance: " + err.message); }
+  })();
+  return listsReady;
+}
+const bareSubject = t => String(t || '').trim().replace(/^subject\s*:\s*/i, '').toLowerCase();
+// Exact match only ("footpath", "subject:footpath", " Footpath ") -> {tag, count}; anything else -> null. No guessing.
+function subjectEntry(text) { const t = bareSubject(text); return t ? LISTS.subjectMap.get(t) || null : null; }
+function subjectSuggestions(text, n = 6) {
+  const t = bareSubject(text); if (!t) return [];
+  const starts = [], has = [];
+  for (const x of LISTS.subjects) { const k = x.tag.toLowerCase(); if (k.startsWith(t)) starts.push(x); else if (k.includes(t)) has.push(x); }
+  const byCount = (a, b) => b.count - a.count;
+  return [...starts.sort(byCount), ...has.sort(byCount)].slice(0, n);
+}
+// Suggestions are buttons to click: pressing Enter never swaps in a highlighted suggestion.
+function subjectHint(text) {
+  if (!String(text || '').trim() || !LISTS.subjects.length) return '';
+  const e = subjectEntry(text);
+  if (e) return `<span class="ok">✓ subject: ${esc(e.tag)}${e.count ? ` — on ${e.count.toLocaleString('en-GB')} photos` : ''}</span>`;
+  const sug = subjectSuggestions(text);
+  return `<span class="bad">✗ not one of Geograph's subjects${sug.length ? ' — did you mean:' : ''}</span> ` +
+    sug.map(x => `<button type="button" data-subjpick="${esc(x.tag)}">${esc(x.tag)}${x.count ? ` (${x.count.toLocaleString('en-GB')})` : ''}</button>`).join(' ');
+}
+const contextSet = () => new Set(LISTS.contexts.map(c => c.tag));
+function isoDate(t) {
+  t = String(t || '').trim(); let m;
+  if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(t))) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if ((m = /^(\d{4})[-:](\d{2})[-:](\d{2})/.exec(t))) return `${m[1]}-${m[2]}-${m[3]}`;
+  return /^\d{4}(-\d{2})?$/.test(t) ? t : null;
+}
+
 /* ---------- vision model: Ollama /api/chat or OpenAI-style chat completions ---------- */
 async function jpegB64(file, maxSide) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -465,6 +610,8 @@ function buildPrompt(p, cands) {
       `${Math.round(x.dist)} m ${compass(x.brg)} of the camera${x.ahead && p.heading != null ? ', in the direction it faced' : ''}`)
     .join('\n') || '(nothing named within 1.5 km)';
   const facing = p.heading != null ? `${Math.round(p.heading)}° (${compass(p.heading)}${p.headingRef === 'M' ? ', magnetic' : ''})` : 'unknown';
+  const groups = {}; LISTS.contexts.forEach(c => (groups[c.group || 'Other'] = groups[c.group || 'Other'] || []).push(c.tag));
+  const ctxList = Object.entries(groups).map(([g, t]) => `- ${g}: ${t.join('; ')}`).join('\n');
   return `You are helping to caption a photograph for Geograph Britain and Ireland, a project that documents the geography of every grid square.
 
 Facts about this photograph:
@@ -473,14 +620,21 @@ Facts about this photograph:
 - Camera facing: ${facing}
 - Named map features (OpenStreetMap) and existing Geograph pictures nearby, numbered (use them to name places and features correctly):
 ${near}
-
+${LISTS.skill ? `
+Geograph's own guidance for titles, descriptions and tags:
+${LISTS.skill}
+` : ''}${ctxList ? `
+Geograph's geographical contexts (choose from these exact names):
+${ctxList}
+` : ''}
 Look at the image and reply with JSON only, no other text:
 {"suitable": true or false,
  "reason": "one short sentence",
  "main_subject": "landscape | coast | building | structure | street | transport | farmland | water | wildlife | people | pet | food | interior | other",
  "title": "short title, at most 8 words, naming the feature and the place",
  "description": "1 to 3 factual sentences in British English on what is shown and where",
- "subject_tag": "one Geograph subject tag, e.g. subject:harbour",
+ "subject_tag": "the single main subject as one common noun Geograph uses, e.g. harbour, lighthouse, footpath, church",
+ "contexts": ${ctxList ? '["1 to 3 context names copied exactly from the list above"]' : '[]'},
  "same_subject_as": the number of the listed map feature or Geograph picture that IS the main subject (the same lighthouse, island, church, hill...), or null,
  "subject_distance_m": rough distance in metres from the camera to the main subject, or null if it is close or unclear}
 
@@ -488,7 +642,8 @@ Rules: "suitable" is false when people, pets, food or an indoor scene are the ma
 Only name places or features that are visible or that appear in the titles above; do not invent history, dates or names.
 Do not mention the camera, the photographer, the boat or vehicle you were in, or the weather unless it matters to the scene.
 Never put grid references or coordinates in the title or description. If you cannot name the place from the titles above, describe it plainly ("Lighthouse on a rocky island") rather than guessing a name.
-Choose "same_subject_as" only when that entry clearly is the main subject of this photograph; prefer a map feature over a picture when both fit.`;
+Choose "same_subject_as" only when that entry clearly is the main subject of this photograph; prefer a map feature over a picture when both fit.
+If the guidance above asks for a different layout, still reply with exactly this JSON.`;
 }
 async function viewContext(p) {
   const key = 'view:' + p.loc.ref8;
@@ -573,20 +728,6 @@ async function describe(p, cands) {
   return parseJSONish(native ? j.message && j.message.content : j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content);
 }
 
-/* ---------- submitting through Geograph's application upload interface (juploader.php, as used by JUppy) ---------- */
-const JUP = 'https://www.geograph.org.uk/juploader.php';
-const LICENCE = 'I grant you the permission to use this submission under the terms of the Creative Commons by-sa-2.0 licence';
-let corsKnown = null;
-async function geographReadable() {   // can this page read Geograph's replies? (only if it sends CORS headers)
-  if (corsKnown == null) { try { const r = await fetch(JUP + '?action=getclass', { mode: 'cors' }); corsKnown = r.ok; } catch { corsKnown = false; } }
-  return corsKnown;
-}
-async function uploadBlob(p) {
-  if (p.file.size <= 8e6) return p.file;   // original, EXIF intact
-  const b64 = await jpegB64(p.file, 2400), bin = atob(b64), u8 = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-  return new Blob([u8], { type: 'image/jpeg' });
-}
 const GEOGRAPH_FORM = 'https://www.geograph.org.uk/submit2.php';
 // A folder of copies for uploading through the website, chosen once and remembered. Never the photo folder.
 async function uploadDir() {
@@ -626,9 +767,47 @@ async function saveUploadCopy(p, f) {
   summarise();
   return { name, dir: dir.name, rotated: !!upright };
 }
+/* ---------- turning a photo that shows the wrong way up ----------
+   The picture used everywhere (card, vision model, upload copy, submission) is p.file. Where the photo has an Exif
+   Orientation flag, a turn only rewrites that flag in a copy held in memory (no re-encoding); otherwise the pixels are
+   turned. The original file is never changed. s.rot counts quarter turns clockwise from how the photo first showed. */
+const TAG_DEG = { 1: 0, 6: 90, 3: 180, 8: 270 }, DEG_TAG = { 0: 1, 90: 6, 180: 3, 270: 8 };
+function orientationField(buf) {
+  if (buf[0] !== 0xFF || buf[1] !== 0xD8) return null;
+  let i = 2;
+  while (i + 10 < buf.length && buf[i] === 0xFF) {
+    const m = buf[i + 1], len = (buf[i + 2] << 8) | buf[i + 3];
+    if (m === 0xE1 && String.fromCharCode(...buf.slice(i + 4, i + 8)) === 'Exif') {
+      const T = i + 10, dv = new DataView(buf.buffer, buf.byteOffset), le = buf[T] === 0x49;
+      const ifd0 = T + dv.getUint32(T + 4, le), n = dv.getUint16(ifd0, le);
+      for (let k = 0; k < n; k++) { const e = ifd0 + 2 + k * 12; if (dv.getUint16(e, le) === 0x0112) return { dv, at: e + 8, le }; }
+      return null;
+    }
+    if (m === 0xDA) break;
+    i += 2 + len;
+  }
+  return null;
+}
+async function applyTurn(p) {
+  const rot = (((state.photos[p.key] || {}).rot || 0) % 4 + 4) % 4;
+  const base = p.autoUpright ? 0 : TAG_DEG[p.orient0];
+  const keep = f => new File([f], p.file0.name, { type: 'image/jpeg', lastModified: p.file0.lastModified });
+  p.file = p.file0;
+  if (!rot && !p.autoUpright) return;
+  if (base != null) {
+    const want = DEG_TAG[(base + rot * 90) % 360];
+    if (want === p.orient0) return;
+    const buf = new Uint8Array(await p.file0.arrayBuffer()), o = orientationField(buf);
+    if (o) { o.dv.setUint16(o.at, want, o.le); p.file = keep(buf); return; }
+  }
+  p.file = keep(await preparedImage(p.file0, Infinity, rot));   // no flag to rewrite, or a mirrored one
+}
 // Phones often store a picture sideways or upside down plus an EXIF Orientation flag; Geograph's form shows the raw pixels.
 // Make a copy with the pixels turned upright and the flag reset to 1, keeping the original Exif block (GPS, date, heading).
-async function uprightCopy(file) {
+async function uprightCopy(file) { return preparedImage(file, Infinity); }
+// Turn the pixels upright and/or shrink to maxSide; keep the original Exif block (GPS, date, heading), flag reset to 1,
+// embedded thumbnail dropped, recorded dimensions updated. Returns null when the original can be sent as it is.
+async function preparedImage(file, maxSide, turn = 0) {
   const buf = new Uint8Array(await file.arrayBuffer());
   if (buf[0] !== 0xFF || buf[1] !== 0xD8) return null;
   let i = 2, app1 = null;
@@ -638,53 +817,75 @@ async function uprightCopy(file) {
     if (m === 0xDA) break;
     i += 2 + len;
   }
-  if (!app1) return null;
-  const T = 10, dv = new DataView(app1.buffer), le = app1[T] === 0x49;
-  const u16 = o => dv.getUint16(o, le), u32 = o => dv.getUint32(o, le);
-  const ifd0 = T + u32(T + 4), n = u16(ifd0);
-  let orient = 1, orientAt = -1, exifAt = -1;
-  for (let k = 0; k < n; k++) {
-    const e = ifd0 + 2 + k * 12, tag = u16(e);
-    if (tag === 0x0112) { orient = u16(e + 8); orientAt = e + 8; }
-    if (tag === 0x8769) exifAt = T + u32(e + 8);
+  let bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  let orient = 1, orientAt = -1, exifAt = -1, dv = null, le = true, ifd0 = 0, n = 0;
+  if (app1) {
+    const T = 10; dv = new DataView(app1.buffer); le = app1[T] === 0x49;
+    const u16 = o => dv.getUint16(o, le), u32 = o => dv.getUint32(o, le);
+    ifd0 = T + u32(T + 4); n = u16(ifd0);
+    for (let k = 0; k < n; k++) {
+      const e = ifd0 + 2 + k * 12, tag = u16(e);
+      if (tag === 0x0112) { orient = u16(e + 8); orientAt = e + 8; }
+      if (tag === 0x8769) exifAt = T + u32(e + 8);
+    }
   }
-  if (orientAt < 0 || orient <= 1 || orient > 8) return null;
-  dv.setUint16(orientAt, 1, le);
-  dv.setUint32(ifd0 + 2 + n * 12, 0, le);   // drop the (unrotated) embedded thumbnail
-  if (orient >= 5 && exifAt > 0) {          // quarter turns swap width and height
-    const m2 = u16(exifAt); let xAt = -1, yAt = -1, xt = 0, yt = 0;
-    for (let k = 0; k < m2; k++) { const e = exifAt + 2 + k * 12, tag = u16(e);
-      if (tag === 0xA002) { xAt = e + 8; xt = u16(e + 2); } if (tag === 0xA003) { yAt = e + 8; yt = u16(e + 2); } }
-    if (xAt > 0 && yAt > 0) { const rd = (a, t) => t === 3 ? u16(a) : u32(a), wr = (a, t, v) => t === 3 ? dv.setUint16(a, v, le) : dv.setUint32(a, v, le);
-      const x = rd(xAt, xt), y = rd(yAt, yt); wr(xAt, xt, y); wr(yAt, yt, x); }
+  if ((orient <= 1 || orient > 8) && scale >= 1 && !turn) { bmp.close(); return null; }
+  const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale), side = turn % 2;
+  const c = document.createElement('canvas'); c.width = side ? h : w; c.height = side ? w : h;
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+  g.translate(c.width / 2, c.height / 2); g.rotate(turn * Math.PI / 2); g.drawImage(bmp, -w / 2, -h / 2, w, h); bmp.close();
+  const jpg = new Uint8Array(await (await new Promise(res => c.toBlob(res, 'image/jpeg', 0.92))).arrayBuffer());
+  if (!app1) return new Blob([jpg], { type: 'image/jpeg' });
+  const u16 = o => dv.getUint16(o, le);
+  if (orientAt >= 0) dv.setUint16(orientAt, 1, le);
+  dv.setUint32(ifd0 + 2 + n * 12, 0, le);   // drop the embedded thumbnail (it would no longer match)
+  if (exifAt > 0) {                         // record the new pixel size
+    const m2 = u16(exifAt);
+    for (let k = 0; k < m2; k++) { const e = exifAt + 2 + k * 12, tag = u16(e), typ = u16(e + 2);
+      if (tag === 0xA002 || tag === 0xA003) { const v = tag === 0xA002 ? c.width : c.height; typ === 3 ? dv.setUint16(e + 8, v, le) : dv.setUint32(e + 8, v, le); } }
   }
-  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-  const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
-  c.getContext('2d').drawImage(bmp, 0, 0); bmp.close();
-  const jpg = new Uint8Array(await (await new Promise(res => c.toBlob(res, 'image/jpeg', 0.95))).arrayBuffer());
   let j = 2;   // skip the canvas's own APP0 (JFIF) so the Exif block sits straight after SOI
   if (jpg[2] === 0xFF && jpg[3] === 0xE0) j = 4 + ((jpg[4] << 8) | jpg[5]);
   return new Blob([jpg.slice(0, 2), app1, jpg.slice(j)], { type: 'image/jpeg' });
 }
-const direct = () => !!(settings.guid && settings.gval);   // JUppy credentials present -> upload straight from the page
-async function submit(p, f) {
-  if (!settings.guid || !settings.gval) throw new Error('set your Geograph upload user ID and token in Settings first');
-  const fd = new FormData();
-  fd.append('userid', settings.guid); fd.append('validation', settings.gval);
-  fd.append('cclicence', LICENCE);
-  fd.append('subject', f.subject); fd.append('photographer', f.camera);
-  fd.append('direction', f.direction === '' ? '-1' : String(f.direction));
-  fd.append('date', f.date); fd.append('title', f.title); fd.append('comments', f.description);
-  fd.append('feature', f.tag); fd.append('supplemental', '');
-  fd.append('uploadfile', await uploadBlob(p), p.name);
-  if (await geographReadable()) {
-    const r = await fetch(JUP + '?action=upload', { method: 'POST', body: fd });
-    const t = await r.text();   // the published code answers in XML; the live site answers in plain text ("Not Logged In")
-    const st = ((/<status>([\s\S]*?)<\/status>/.exec(t) || [])[1] || t.replace(/<[^>]*>/g, ' ').trim().slice(0, 200) || `HTTP ${r.status}`).trim();
-    return { confirmed: true, ok: st === 'OK', status: st };
-  }
-  await fetch(JUP + '?action=upload', { method: 'POST', body: fd, mode: 'no-cors' });   // sent; reply unreadable
-  return { confirmed: false, ok: true, status: 'sent — Geograph does not let this page read its reply' };
+/* ---------- submitting through Geograph's api-submit.php ----------
+   An ordinary form post into a new tab: Geograph uses the login already in this browser and answers with its own
+   success page (with the photo's ID) or the reason it refused. The photo travels in the form as jpeg_data. */
+const API_SUBMIT = 'https://www.geograph.org.uk/api-submit.php';
+const SUBMIT_TAB = 'gcs_geograph_submit';
+function blobToDataURL(b) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); }); }
+async function submissionImage(p) {
+  const largest = +settings.largest || 1024;
+  // Geograph keeps sizes up to the chosen largest, so send no more than that; full size stays full unless over 8 MB.
+  const max = largest >= 65536 ? (p.file.size > 8e6 ? 4000 : Infinity) : largest;
+  return (await preparedImage(p.file, max)) || p.file;
+}
+async function buildSubmitForm(p, f, s) {
+  const fields = [
+    ['grid_reference', f.subject || spaced(p.loc.square)], ['photographer_gridref', f.camera],
+    ['view_direction', f.direction === '' ? '-1' : String(Math.round(+f.direction) % 360)], ['imagetaken', isoDate(f.date)],
+    ['title', f.title], ['comment', f.description], ['largestsize', String(settings.largest || '1024')],
+    ['pattrib', 'self'], ['method', 'coldspots'], ['jpeg_filename', p.name.replace(/\.jpeg$/i, '.jpg')],
+  ];
+  const sub = subjectEntry(f.tag); if (sub) fields.push(['imageclass', 'subject:' + sub.tag]);
+  const tags = String(f.tags || '').split(';').map(t => t.trim()).filter(Boolean);
+  if (tags.length) fields.push(['tags', tags.join(';')]);
+  (s.contexts || []).forEach(c => fields.push(['contexts[]', c]));
+  fields.push(['jpeg_data', await blobToDataURL(await submissionImage(p))]);
+  const form = document.createElement('form');
+  form.method = 'post'; form.action = API_SUBMIT; form.enctype = 'multipart/form-data'; form.acceptCharset = 'UTF-8'; form.hidden = true;
+  for (const [k, v] of fields) { const t = document.createElement('textarea'); t.name = k; t.value = v; form.appendChild(t); }
+  return form;
+}
+function submitProblems(p, f) {
+  const out = [];
+  if (!f.title) out.push('a title');
+  if (!f.camera) out.push('the camera grid ref');
+  if (!isoDate(f.date)) out.push('the date as yyyy-mm-dd');
+  if (f.subject && !parseRef(f.subject)) out.push('a valid subject grid ref (or leave it blank)');
+  if (String(f.tag || '').trim() && !subjectEntry(f.tag)) out.push("a subject from Geograph's list (or leave it blank)");
+  return out;
 }
 
 /* ---------- cards ---------- */
@@ -737,21 +938,29 @@ function arrowSvg(deg) {
 }
 function defaults(p) {
   const s = state.photos[p.key] || {};
-  const date = p.taken ? p.taken.replace(/^(\d{4}):(\d\d):(\d\d).*/, '$3/$2/$1') : '';
-  return { title: s.title || '', description: s.description || '', tag: s.tag || '',
+  return { title: s.title || '', description: s.description || '', tag: s.tag || '', tags: s.tags || '',
            subject: s.subject || '', camera: p.loc ? spaced(p.loc.ref8) : '',
-           direction: s.direction ?? (p.heading != null ? Math.round(p.heading) % 360 : ''), date: s.date || date };
+           direction: s.direction ?? (p.heading != null ? Math.round(p.heading) % 360 : ''), date: isoDate(s.date) || s.date || isoDate(p.taken) || '' };
 }
 function cardHtml(p) {
   const s = state.photos[p.key] || {}, d = densityOf(p), f = defaults(p);
   const [btext, bcls] = p.loc ? band(d) : ['', ''];
   const badges = [];
-  const si = s.subjectInfo, sd = si && densityCache[subjKey(si.cs)];
+  const si = s.subjectInfo, sd = si && live(subjKey(si.cs));
   if (p.loc) badges.push(si ? `<span class="badge" title="Geograph files a picture under its subject's square">camera square: ${esc(btext)}</span>`
                             : `<span class="badge ${bcls}">${esc(btext)}</span>`);
   if (si) { const [st, sc] = band(sd); badges.unshift(`<span class="badge ${sc}">subject square ${esc(si.cs)}: ${esc(st)}</span>`); }
   p.flags.forEach(x => badges.push(`<span class="badge bad">${esc(x)}</span>`));
   if (p.herr != null && !p.flags.length) badges.push(`<span class="badge">GPS ±${p.herr.toFixed(1)} m</span>`);
+  if (p.loc) { const cs = squareOf(p), mine = sentIn(cs), dd = live(subjKey(cs)), self = sentEntry(p);
+    const listed = e => e.seenAt || (e.id && dd && (dd.near || []).some(x => +x.id === e.id)) || (dd && dd.inCell > e.before && dd.at > e.at);
+    const shown = mine.length && mine.every(listed);
+    if (mine.length) badges.unshift(`<span class="badge ${shown ? '' : 'warn'}" title="Sent from this browser. Until Geograph's search lists it, this square is rechecked daily.">${
+      self && mine.length === 1 ? 'you sent this' : `you sent ${mine.length} for ${esc(cs)}`} ${new Date(Math.max(...mine.map(e => e.at))).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}${shown ? ' — now on Geograph' : ' — not listed by Geograph yet'}</span>`); }
+  const gid = s.geographId || (sentEntry(p) || {}).id;
+  if (gid) badges.unshift(`<a class="badge empty" href="https://www.geograph.org.uk/photo/${gid}" target="_blank" rel="noopener">Geograph ${gid}</a>`);
+  if (p.autoUpright || s.rot) badges.push(`<span class="badge" title="${p.autoUpright ? "The mirror's copy of this photo is already upright but kept the camera's rotation flag; the flag is ignored here" : 'Turned by hand with the arrows on the picture'}">${p.autoUpright && !s.rot ? 'turned upright (mirror copy)' : 'turned by hand'}</span>`);
+  if (p.gpsJump) badges.unshift(`<span class="badge warn" title="This photo's GPS was ${p.gpsJump.km} km away from the photos either side of it">GPS replaced: stale fix ${p.gpsJump.km} km off — using ${esc(p.gpsJump.from)} (${p.gpsJump.secs} s apart)</span>`);
   if (p.loc && p.loc.edge < Math.max(p.herr || 5, 3)) badges.push(`<span class="badge warn" title="The position is within its GPS error of the square's edge">${p.loc.edge < 1 ? 'under 1' : Math.round(p.loc.edge)} m from square edge</span>`);
   if (needsSubject(p)) badges.unshift(`<span class="badge warn" title="Set it with Subject on map if it is one feature; leave blank for a wide view">subject ~${s.llm.dist} m away — not set</span>`);
   if (s.llm && s.llm.suitable === false) badges.push(`<span class="badge bad" title="${esc(s.llm.reason)}">model: not suitable (${esc(s.llm.main_subject || '')})</span>`);
@@ -760,10 +969,12 @@ function cardHtml(p) {
   const sq = p.loc ? `https://www.geograph.org.uk/gridref/${p.loc.square}` : '';
   const sent = s.decision === 'sent', b = busy.get(p.key);
   return `<div class="card${s.decision ? ' decided' : ''}" data-key="${esc(p.key)}">
-    <div class="pic"><img src="${objUrl(p)}" loading="lazy" alt="">${p.heading != null ? arrowSvg(p.heading) : ''}</div>
+    <div class="pic"><img src="${objUrl(p)}" loading="lazy" alt="">${p.heading != null ? arrowSvg(p.heading) : ''}
+      <div class="turn"><button data-act="rotl" title="Turn a quarter anticlockwise">↺</button><button data-act="rotr" title="Turn a quarter clockwise">↻</button></div></div>
     <div class="body">
       <div class="row">${p.loc ? `<span class="ref">${esc(spaced(p.loc.ref8))}</span> <a href="${sq}" target="_blank" rel="noopener">Geograph square ${esc(p.loc.square)}</a>
-        · <a href="https://www.google.com/maps?q=${p.lat},${p.lon}" target="_blank" rel="noopener">map</a>` : ''}</div>
+        · <a href="https://www.google.com/maps?q=${p.lat},${p.lon}" target="_blank" rel="noopener">map</a>
+        · <button data-act="recheck" class="linkish" title="Ask Geograph again about this square now">recheck</button>` : ''}</div>
       <div class="row">${badges.join('')}</div>
       <div class="file">${esc(p.key)} · ${esc(p.taken)} · ${esc(p.model)}</div>
       ${near ? `<div class="near">${near}</div>` : ''}
@@ -776,19 +987,25 @@ function cardHtml(p) {
         <div><label>Facing °</label><input type="text" data-f="direction" value="${esc(f.direction)}"></div>
       </div>
       <div class="grid2">
-        <div><label>Subject tag</label><input type="text" data-f="tag" list="subjects" value="${esc(f.tag)}"></div>
-        <div><label>Date taken (dd/mm/yyyy)</label><input type="text" data-f="date" value="${esc(f.date)}"></div>
+        <div><label>Geograph subject (optional)</label><input type="text" data-f="tag" autocomplete="off" value="${esc(f.tag)}">
+             <div class="subj" data-subj>${subjectHint(f.tag)}</div></div>
+        <div><label>Date taken (yyyy-mm-dd)</label><input type="text" data-f="date" value="${esc(f.date)}"></div>
       </div>
+      <div class="row"><label style="display:inline">Contexts:</label> <span class="ctx" data-ctxlist>${esc((s.contexts || []).join(', ') || 'none chosen')}</span>
+        <button data-act="contexts">Choose…</button></div>
+      <div><label>Other tags (separate with ;)</label><input type="text" data-f="tags" value="${esc(f.tags)}"></div>
       <div class="row">
         <button data-act="map">Subject on map</button>
         <button data-act="describe"${b ? ' disabled' : ''}>${b === 'describe' ? 'Writing…' : 'Write text'}</button>
-        ${direct() ? `<button data-act="submit" class="primary"${sent || b ? ' disabled' : ''}>${sent ? 'Submitted' : b === 'submit' ? 'Sending…' : 'Submit to Geograph'}</button>`
-                   : `<button data-act="web" class="primary"${sent ? ' disabled' : ''} title="Copies the details and opens Geograph's submission form">${sent ? 'Submitted' : 'Submit through website'}</button>
-                      ${s.webCopied && !sent ? `<button data-act="marksent">Mark submitted</button> <a href="${GEOGRAPH_FORM}" target="_blank" rel="noopener">Geograph's form</a>` : ''}`}
+        <button data-act="submit" class="primary"${sent || b ? ' disabled' : ''} title="Sends the photo and these details to Geograph in a new tab">${sent ? 'Submitted' : b === 'submit' ? 'Preparing…' : s.apiSentAt ? 'Send again' : 'Submit to Geograph'}</button>
+        ${(s.apiSentAt || s.webCopied) && !sent ? '<button data-act="marksent" title="Records the ID typed or pasted alongside, if any">Mark submitted</button> <button data-act="notsent">It didn\'t go through</button>' : ''}
+        ${sent ? '' : `<button data-act="web" title="Copies the details, saves an upload copy and opens Geograph's own submission form">Website form instead</button>`}
+        ${s.webCopied && !sent ? `<a href="${GEOGRAPH_FORM}" target="_blank" rel="noopener">Geograph's form</a>` : ''}
         <button data-act="skip">${s.decision === 'skip' ? 'Undo skip' : 'Skip'}</button>
         <button data-act="unsuitable">${s.decision === 'unsuitable' ? 'Undo' : 'Not suitable'}</button>
-      </div>
-      <div class="note${b ? '' : s.noteCls ? ' ' + s.noteCls : ''}" data-note>${esc(b === 'describe' ? 'Asking the vision model… the first request can take a minute while the model loads.' : b === 'submit' ? 'Sending to Geograph…' : s.note || '')}</div>` : ''}
+      
+        ${(s.apiSentAt || s.webCopied) && !sent ? `<div class="gid">Geograph's reply: <input data-gid type="text" placeholder="paste “Submission Successful … ID: …”, the photo link, or the ID"></div>` : ''}</div>
+      <div class="note${b ? '' : s.noteCls ? ' ' + s.noteCls : ''}" data-note>${esc(b === 'describe' ? 'Asking the vision model… the first request can take a minute while the model loads.' : b === 'submit' ? 'Preparing the photo for Geograph…' : s.note || '')}</div>` : ''}
     </div></div>`;
 }
 function render() {
@@ -810,12 +1027,27 @@ function rerenderCard(p) {
 function readFields(card) {
   const f = {}; card.querySelectorAll('[data-f]').forEach(el => f[el.dataset.f] = el.value.trim()); return f;
 }
+// Ask before sending a photo that this browser has already sent, or has already opened Geograph's form for.
+function confirmResend(p, s) {
+  const e = sentEntry(p), when = e ? new Date(e.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  const why = e ? `This photo was sent to Geograph on ${when} (${e.via === 'website' ? "through Geograph's form" : 'Submit to Geograph'}).`
+            : s.webCopied ? "Geograph's own form was opened for this photo before — if you finished there, it is already on Geograph." : '';
+  return !why || confirm(why + '\n\nSend it again anyway?');
+}
 function note(p, text, cls) { const s = state.photos[p.key] = state.photos[p.key] || {}; s.note = text; s.noteCls = cls || ''; saveState(); rerenderCard(p); }
 
 $('#cards').addEventListener('input', e => {
   const card = e.target.closest('.card'); if (!card || !e.target.dataset.f) return;
   const s = state.photos[card.dataset.key] = state.photos[card.dataset.key] || {};
   s[e.target.dataset.f] = e.target.value; saveState();
+  if (e.target.dataset.f === 'tag') { const h = card.querySelector('[data-subj]'); if (h) h.innerHTML = subjectHint(e.target.value); }
+});
+$('#cards').addEventListener('click', e => {
+  const pick = e.target.closest('button[data-subjpick]'); if (!pick) return;
+  const card = pick.closest('.card'), input = card.querySelector('[data-f=tag]');
+  input.value = pick.dataset.subjpick;
+  const s = state.photos[card.dataset.key] = state.photos[card.dataset.key] || {}; s.tag = input.value; saveState();
+  card.querySelector('[data-subj]').innerHTML = subjectHint(input.value);
 });
 $('#cards').addEventListener('click', async e => {
   const btn = e.target.closest('button[data-act]'); if (!btn) return;
@@ -827,7 +1059,21 @@ $('#cards').addEventListener('click', async e => {
     if ($('#hideDecided').checked && s.decision) card.remove(); else rerenderCard(p);
     return;
   }
+  if (act === 'rotl' || act === 'rotr') {
+    s.rot = (((s.rot || 0) + (act === 'rotr' ? 1 : 3)) % 4) || undefined; saveState();
+    try { await applyTurn(p); } catch (err) { note(p, 'Could not turn the picture: ' + err.message, 'bad'); return; }
+    if (urls.has(p.key)) { URL.revokeObjectURL(urls.get(p.key)); urls.delete(p.key); }
+    rerenderCard(p); return;
+  }
   if (act === 'map') { openMap(p); return; }
+  if (act === 'notsent') {   // Geograph showed its login page or refused: forget this send
+    const e = sentEntry(p); if (e && !e.id) { sentLog.splice(sentLog.lastIndexOf(e), 1); store.set('gcs.sent', sentLog); }
+    delete s.apiSentAt; delete s.webCopied; s.note = 'Recorded as not sent.'; s.noteCls = ''; saveState(); rerenderCard(p); return;
+  }
+  if (act === 'recheck') {   // ask Geograph again about this photo's square now
+    const k = subjKey(squareOf(p)); delete densityCache[k]; saveDensity(); rerenderCard(p); densityRun(); return;
+  }
+  if (act === 'contexts') { openContexts(p); return; }
   if (act === 'describe') {
     if (busy.has(p.key)) return;
     busy.set(p.key, 'describe'); rerenderCard(p);
@@ -836,6 +1082,7 @@ $('#cards').addEventListener('click', async e => {
     return;
   }
   if (act === 'web') {
+    if (!confirmResend(p, s)) return;
     const f = readFields(card);
     const missing = ['title', 'camera', 'date'].filter(k => !f[k]);
     if (missing.length) { note(p, 'Fill in: ' + missing.join(', '), 'bad'); return; }
@@ -845,8 +1092,10 @@ $('#cards').addEventListener('click', async e => {
       `Subject grid ref: ${f.subject || `none (wide view) — use the square ${spaced(p.loc.square)}`}`,
       `Camera grid ref: ${f.camera}`,
       `View direction: ${f.direction === '' ? 'not recorded' : f.direction + '°'}`,
-      `Date taken: ${f.date}`,
-      `Subject tag: ${f.tag}`,
+      `Date taken: ${isoDate(f.date) || f.date}`,
+      `Subject: ${subjectEntry(f.tag) ? subjectEntry(f.tag).tag : '(none)'}`,
+      `Contexts: ${(s.contexts || []).join(', ') || '(none chosen)'}`,
+      `Other tags: ${f.tags || '(none)'}`,
       `File: ${p.key} in ${folderName}`,
     ].join('\n');
     let copied = true;
@@ -861,29 +1110,44 @@ $('#cards').addEventListener('click', async e => {
             (copied ? ' The other details are on the clipboard to paste.' : `\nThe details:\n${text}`) + ' Press “Mark submitted” when done.', copied ? 'ok' : 'bad');
     return;
   }
-  if (act === 'marksent') { s.decision = 'sent'; s.sentAt = new Date().toISOString(); s.sentVia = 'website'; s.note = 'Submitted through the website.'; s.noteCls = 'ok'; saveState();
+  if (act === 'marksent') {
+    const typed = (card.querySelector('[data-gid]') || {}).value || '', id = parseGeographId(typed);
+    if (typed.trim() && !id) { note(p, 'No Geograph ID found in what was pasted — paste the line “ID: …” or the photo link, or leave it empty.', 'bad'); return; }
+    s.decision = 'sent'; s.sentAt = new Date().toISOString(); s.sentVia = s.apiSentAt ? 'api-submit' : 'website';
+    if (!sentEntry(p)) { logSent(p, s.sentVia); setTimeout(densityRun, 1000); }
+    if (id) { s.geographId = id; sentEntry(p).id = id; store.set('gcs.sent', sentLog); }
+    s.note = (s.apiSentAt ? 'Submitted to Geograph' : 'Submitted through the website') + (id ? ` as ${id}.` : '.'); s.noteCls = 'ok'; saveState();
     if ($('#hideDecided').checked) card.remove(); else rerenderCard(p); return; }
   if (act === 'submit') {
-    const f = readFields(card);
-    const missing = ['title', 'camera', 'date'].filter(k => !f[k]);
-    if (missing.length) { note(p, 'Fill in: ' + missing.join(', '), 'bad'); return; }
-    const wide = !f.subject;
-    if (wide) f.subject = spaced(p.loc.square);   // Geograph: wide views give only the 4-figure square; the camera position carries the detail
     if (busy.has(p.key)) return;
+    await loadLists();
+    const f = readFields(card), problems = submitProblems(p, f);
+    if (problems.length) { note(p, 'Before submitting, add ' + problems.join(', ') + '.', 'bad'); return; }
+    if (!confirmResend(p, s)) return;
+    // Open the tab now, while this still counts as your click (a tab opened after the image work could be blocked).
+    let win = null;
+    try { win = window.open('', SUBMIT_TAB); if (win) win.document.write('<p style="font:16px system-ui,sans-serif;margin:2em">Preparing the photo for Geograph…</p>'); } catch {}
     busy.set(p.key, 'submit'); rerenderCard(p);
     try {
-      const r = await submit(p, f);
-      Object.assign(s, f); if (wide) s.subject = '';
-      if (r.ok) { s.decision = 'sent'; s.sentAt = new Date().toISOString(); s.sendConfirmed = r.confirmed; }
-      const where = wide ? ` No subject position: filed under square ${p.loc.square}.` : '';
-      note(p, r.ok ? (r.confirmed ? 'Geograph accepted it for moderation.' + where :
-        'Sent. Geograph does not let this page read its reply, so check “Your submissions” on Geograph shortly.' + where) :
-        'Geograph refused it: ' + r.status, r.ok ? 'ok' : 'bad');
-    } catch (err) { s.note = 'Not sent: ' + err.message; s.noteCls = 'bad'; saveState(); }
+      const form = await buildSubmitForm(p, f, s);
+      form.target = win ? SUBMIT_TAB : '_blank';
+      document.body.appendChild(form); form.submit(); form.remove();
+      Object.assign(s, f); s.apiSentAt = new Date().toISOString(); logSent(p, 'api-submit'); setTimeout(densityRun, 3000); awaitingReply = p.key;
+      s.note = `Sent to Geograph in a new tab${f.subject ? '' : ` (no subject position: filed under square ${p.loc.square})`}. If it shows “Submission Successful”, ` +
+               'copy that page (Ctrl+A, Ctrl+C) into the box below and press “Mark submitted”. If it shows its login page or a reason it refused, press “It didn\'t go through”.';
+      s.noteCls = 'ok'; saveState();
+    } catch (err) { s.note = 'Not sent: ' + err.message; s.noteCls = 'bad'; saveState(); try { win && win.close(); } catch {} }
     finally { busy.delete(p.key); rerenderCard(p); }
   }
 });
+let awaitingReply = null;
+window.addEventListener('focus', () => {
+  if (!awaitingReply) return;
+  const c = document.querySelector(`.card[data-key="${CSS.escape(awaitingReply)}"]`); awaitingReply = null;
+  const i = c && c.querySelector('[data-gid]'); if (i) { c.scrollIntoView({ block: 'center' }); i.focus(); }
+});
 async function describeInto(p) {
+  await loadLists();
   const [vr, or] = await Promise.allSettled([viewContext(p), osmFeatures(p)]);
   if (vr.status === 'rejected') log(`Geograph search around ${p.loc.cs} failed: ${vr.reason.message}`);
   if (or.status === 'rejected') log(`${or.reason.message} — writing without map names`);
@@ -907,7 +1171,13 @@ async function describeInto(p) {
   s.llm = { suitable: r.suitable !== false, reason: r.reason || '', main_subject: r.main_subject || '', dist: dist > 0 ? Math.round(dist) : null, match: match ? match.title : null };
   if (!s.title) s.title = r.title || '';
   if (!s.description) s.description = r.description || '';
-  if (!s.tag && r.subject_tag) s.tag = /^subject:/.test(r.subject_tag) ? r.subject_tag.toLowerCase() : 'subject:' + r.subject_tag.toLowerCase();
+  if (!s.tag && r.subject_tag) {   // keep the model's word even if it is not on Geograph's list: the card then offers real subjects
+    const e = subjectEntry(r.subject_tag) || subjectEntry(bareSubject(r.subject_tag).replace(/s$/, ''));
+    s.tag = e ? e.tag : bareSubject(r.subject_tag);
+  }
+  if (!(s.contexts && s.contexts.length) && Array.isArray(r.contexts)) {
+    const ok = contextSet(); s.contexts = r.contexts.map(c => String(c).trim()).filter(c => ok.has(c)).slice(0, 3);
+  }
   s.note = r.suitable === false ? `Model thinks this is not suitable: ${r.reason || ''}` :
     'Draft text written — check it before submitting.' + (s.subjectHow ? ` Subject placed ${s.subjectHow}.` :
       needsSubject(p) ? ` The model puts the main subject about ${s.llm.dist} m away${p.heading != null ? ' ' + compass(p.heading) : ''}: if it is one feature, set it with “Subject on map”; for a wide view leave the subject blank.` : '');
@@ -986,6 +1256,23 @@ function mapGo() {
 }
 $('#mapGo').addEventListener('click', mapGo);
 $('#mapPaste').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); mapGo(); } });
+let ctxFor = null;
+async function openContexts(p) {
+  await loadLists();
+  if (!LISTS.contexts.length) { note(p, "Geograph's list of contexts could not be loaded — check the connection and try again.", 'bad'); return; }
+  const s = state.photos[p.key] || {}, chosen = new Set(s.contexts || []), groups = {};
+  LISTS.contexts.forEach(c => (groups[c.group || 'Other'] = groups[c.group || 'Other'] || []).push(c.tag));
+  $('#ctxBody').innerHTML = Object.entries(groups).map(([g, tags]) => `<h4>${esc(g)}</h4>` +
+    tags.map(t => `<label><input type="checkbox" value="${esc(t)}"${chosen.has(t) ? ' checked' : ''}> ${esc(t)}</label>`).join('')).join('');
+  ctxFor = p; $('#ctxDlg').showModal();
+}
+$('#ctxCancel').addEventListener('click', () => { ctxFor = null; $('#ctxDlg').close(); });
+$('#ctxOk').addEventListener('click', () => {
+  const p = ctxFor; if (!p) return;
+  const s = state.photos[p.key] = state.photos[p.key] || {};
+  s.contexts = [...$('#ctxBody').querySelectorAll('input:checked')].map(i => i.value);
+  saveState(); ctxFor = null; $('#ctxDlg').close(); rerenderCard(p);
+});
 $('#mapCancel').addEventListener('click', () => { mapSel = null; $('#mapDlg').close(); });
 $('#mapOk').addEventListener('click', async () => {
   const sel = mapSel; if (!sel || !sel.loc) return;
@@ -1017,7 +1304,7 @@ async function setSubjectInfo(p, loc) {
   const s = state.photos[p.key] = state.photos[p.key] || {};
   if (!loc || !loc.cs || loc.cs === p.loc.cs) { delete s.subjectInfo; saveState(); return; }
   s.subjectInfo = { cs: loc.cs };
-  if (!densityCache[subjKey(loc.cs)]) {
+  if (!live(subjKey(loc.cs))) {
     try { densityCache[subjKey(loc.cs)] = await fetchDensity({ loc }); saveDensity(); }
     catch (err) { log(`Geograph search for subject square ${loc.cs} failed: ${err.message}`); }
   }
@@ -1119,7 +1406,7 @@ $('#sort').addEventListener('change', saveView);
 $('#find').addEventListener('input', () => { clearTimeout(render.f); render.f = setTimeout(render, 250); });
 $('#hideDecided').addEventListener('change', render);
 $('#saveState').addEventListener('click', async () => {
-  const text = JSON.stringify({ folder: folderName, saved: new Date().toISOString(), state, density: densityCache }, null, 1);
+  const text = JSON.stringify({ folder: folderName, saved: new Date().toISOString(), state, density: densityCache, sent: sentLog }, null, 1);
   if (window.showSaveFilePicker) {
     try { const h = await showSaveFilePicker({ suggestedName: `geograph-state-${folderName || 'folder'}.json`, types: [{ accept: { 'application/json': ['.json'] } }] });
           const w = await h.createWritable(); await w.write(text); await w.close(); log('State saved.'); }
@@ -1133,25 +1420,26 @@ $('#loadState').addEventListener('click', () => {
           state = Object.assign({ photos: {} }, j.state);
           if (state.density) { Object.assign(densityCache, state.density); delete state.density; }
           if (j.density) Object.assign(densityCache, j.density);
+          for (const e of j.sent || []) if (!sentLog.some(x => x.key === e.key && x.folder === e.folder && x.at === e.at)) sentLog.push(e);
+          store.set('gcs.sent', sentLog);
           saveDensity();
           saveState(); render(); log(`State loaded (saved ${j.saved}).`); }
     catch (err) { log('Could not load state: ' + err.message); }
   };
   i.click();
 });
-const S_FIELDS = ['vurl', 'vmodel', 'vkey', 'gkey', 'guid', 'gval', 'radius', 'maxerr'];
+const S_FIELDS = ['vurl', 'vmodel', 'vkey', 'gkey', 'largest', 'radius', 'maxerr'];
 $('#openSettings').addEventListener('click', () => { S_FIELDS.forEach(k => $('#s_' + k).value = settings[k] ?? ''); $('#settings').showModal(); });
 $('#settings .presets').addEventListener('click', e => { if (e.target.dataset.url) $('#s_vurl').value = e.target.dataset.url; });
 $('#saveSettings').addEventListener('click', () => {
   S_FIELDS.forEach(k => settings[k] = $('#s_' + k).value.trim());
   settings.radius = Math.min(500, Math.max(50, +settings.radius || 75)); settings.maxerr = Math.max(5, +settings.maxerr || 15);
+  if (!['640', '800', '1024', '1600', '65536'].includes(String(settings.largest))) settings.largest = '1024';
   store.set('gcs.settings', settings);
   if (photos.length) render();
   if (photos.length) { photos.forEach(p => { p.flags = p.flags.filter(x => !/^GPS error/.test(x)); if (p.herr > settings.maxerr && p.loc) p.flags.push(`GPS error ${Math.round(p.herr)} m`); }); render(); densityRun(); }
 });
-// Subject tag suggestions
-(() => { const dl = document.createElement('datalist'); dl.id = 'subjects';
-  dl.innerHTML = (window.GEOGRAPH_SUBJECTS || []).map(t => `<option value="${esc(t)}">`).join(''); document.body.appendChild(dl); })();
+loadLists().then(() => { if (photos.length) render(); });
 initGrid().catch(err => log('Coordinate grid failed to load: ' + err.message));
 </script>
 </body>

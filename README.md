@@ -16,9 +16,25 @@ already exist in that 100 m square, and shows you the emptiest first.
 - **Reads a folder of JPEGs** through Chrome's folder picker, read-only. Nothing is uploaded until you press Submit.
 - **Works out each photo's grid reference** from its EXIF GPS: Ordnance Survey National Grid via the official
   OSTN15 transformation (agrees with OS's worked example to within 0.2 m), Irish Grid for Ireland. Photos with no GPS,
-  a large recorded GPS error, or a position that jumps implausibly between neighbouring shots are set aside.
+  or a large recorded GPS error are set aside. A stale fix — a shot, or run of shots, whose position jumps
+  kilometres away from the photos either side while those agree with each other (phones do this indoors) — takes the
+  position of the nearest photo in time, and the card says so.
+- **Shows each photo the right way up**, and the ↺ ↻ arrows on a picture turn one that isn't. The turn is used for the
+  vision model, the upload copy and the submission; the original file is never changed. (In an Immich mirror, files
+  the mirror made from Immich's already-upright preview but which kept the camera's rotation flag are turned back
+  automatically.)
 - **Checks Geograph's coverage** once per 100 m square (not once per photo), one request a second, cached in the
   browser for 30 days. Three failures in a row, or any "slow down" reply, stops it until you press Retry.
+  The page also keeps its own record of what you've sent: a square you've sent a photo for is asked about again (an
+  answer from before you sent would still say it was empty), then daily until Geograph's count goes up, and its cards
+  say "you sent …". Sending the same photo twice asks first. "recheck" on a card asks Geograph
+  again straight away.
+- **Records Geograph's photo ID.** The page can't read Geograph's reply itself: it comes from another site, without the
+  headers a browser needs before it lets one site read another's pages. So when you come back from the Geograph tab
+  the card's box is ready for you to paste its page into (Ctrl+A, Ctrl+C there); "Mark submitted" keeps the ID and the
+  card links to the photo. If you didn't paste it, the ID is filled in from Geograph's search, which lists a new picture
+  (awaiting moderation included), by matching its square and title. "It didn't go through" (login page, or a refusal) removes the record. The record lives in this
+  browser — the downloaded file and the GitHub Pages copy each have their own — and "Save state…" includes it.
 - **Places the subject, not just the camera.** Geograph files a picture under the square of *what it shows*.
   The page shows a map with your camera position (and compass heading, if the phone recorded one), nearby Geograph
   pictures and named OpenStreetMap features; click one, drop a pin, paste a Google Maps link or coordinates, or mark
@@ -32,9 +48,8 @@ already exist in that 100 m square, and shows you the emptiest first.
   exactly against Geograph's live subject list (suggestions are clicked, never accepted by pressing Enter), and
   free-form tags. The model proposes contexts and a subject; anything not on Geograph's lists is dropped or flagged.
 - **Submits** in one of two ways:
-  - **Submit to Geograph**: sends the photo and all its details to Geograph's `api-submit.php` as an ordinary form
-    post in a new tab, using your Geograph login in that browser. Geograph shows its own "Submission Successful" page
-    with the photo's ID, or the reason it refused. The photo is turned upright if needed and sent no larger than the
+  - **Submit to Geograph**: sends the photo and all its details to Geograph's `api-submit.php` in a new tab, either
+    directly or through a bookmark you click on Geograph (see *Submitting* below). The photo is turned upright if needed and sent no larger than the
     size you choose to release (Settings), with its GPS and date kept.
   - *Website form instead* (fallback): copies the details to the clipboard, saves an upload copy named after
     the subject grid reference (Geograph reads the subject from the file name and the camera position from the GPS
@@ -74,13 +89,19 @@ In **Settings**, give an endpoint URL, a model that accepts images (for example 
 
 ### Submitting
 
-**Submit to Geograph** posts the photo and its details to Geograph in a new tab. It relies on your Geograph login in
-the same browser, so log in first. If the new tab shows Geograph's login page rather than its success page, log in
-there and press **Send again**. Browsers can withhold a site's login from a post that comes from a page opened from
-disk, so this route is new and not yet fully proven; **Website form instead** is the fallback, and works with any
-account.
+**Submit to Geograph** sends the photo and its details to Geograph's `api-submit.php`. Settings offers two ways:
 
-After a submission, press **Mark submitted** on the card so it drops out of the list.
+- **Directly** (default): the page posts the photo to Geograph in a new tab. Geograph's login cookies have no
+  SameSite setting, so Chrome treats them as Lax and doesn't send them with a post from another site (this page, on
+  GitHub Pages or opened from disk). Geograph therefore shows its login form first; log in and it carries on to
+  "Submission Successful" with the photo's ID. The page can't read that tab, so paste its text into the card's box and
+  press **Mark submitted** (or **It didn't go through** if it refused).
+- **Through a bookmark**: drag *Send to Geograph* from Settings to your bookmarks bar once. **Submit to Geograph**
+  then opens Geograph in a new tab; click the bookmark there. Running inside Geograph's own site, it asks this page
+  for the photo (it asks you before sending), posts it with your login, and tells this page the photo's ID, so there
+  is no login and nothing to paste. The photo only ever goes to `https://www.geograph.org.uk`.
+
+**Website form instead** is the fallback, through Geograph's own submission form.
 
 ## What leaves your computer
 
